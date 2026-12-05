@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -18,9 +19,10 @@ const (
 	ThumbSide   = 400
 	PreviewSide = 2000
 
-	// procSource is how a tool reads the already opened source: the file is passed as descriptor 3, so the tool never
-	// resolves a user controlled path and a symlink swapped in meanwhile can not redirect it.
-	procSource = "/proc/self/fd/3"
+	// vipsSource makes vipsthumbnail read the already opened source from its standard input, so it never resolves a
+	// user controlled path and a symlink swapped in meanwhile can not redirect it. It reads the descriptor itself rather
+	// than reopening it through /proc, which the thumbnail account would not be allowed to do.
+	vipsSource = "stdin"
 
 	// ffmpegSource is the same descriptor through the only protocol ffmpeg may use, so a playlist or concat file
 	// disguised as a video can not make it open other files or network addresses.
@@ -33,6 +35,7 @@ const (
 	videoAddressMax = 4 << 30
 	cpuSecondsMax   = 60
 	maxToolStderr   = 2048
+	outputName      = "out.jpg"
 )
 
 var (
@@ -51,8 +54,11 @@ type Thumbnailer interface {
 // and no user text is ever part of them.
 type ExecThumbnailer struct {
 	// Tool paths are looked up on every call when empty, so installing a package needs no restart.
-	Vips, FFmpeg, Nice, Prlimit string
-	Timeout                     time.Duration
+	Vips, FFmpeg, Nice, Prlimit, Sudo, Setpriv string
+	Timeout                                   time.Duration
+	// RunAs is the account the tools run as through sudo, so a decoder exploit lands in an account without the
+	// panel's sudo rights or file access. Empty runs them as the panel itself.
+	RunAs string
 }
 
 func NewExecThumbnailer() *ExecThumbnailer {
@@ -102,7 +108,13 @@ func (e *ExecThumbnailer) Render(ctx context.Context, src File, kind string, sid
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	out := filepath.Join(dir, "out.jpg")
+	if e.RunAs != "" {
+		// The other account may create files here but not list or read what is already there.
+		if err := os.Chmod(dir, 0o733); err != nil {
+			return nil, err
+		}
+	}
+	out := filepath.Join(dir, outputName)
 
 	timeout := e.Timeout
 	if timeout <= 0 {
@@ -137,11 +149,11 @@ func (e *ExecThumbnailer) Render(ctx context.Context, src File, kind string, sid
 		return nil, failure
 	}
 
-	return readRendered(out)
+	return readRendered(dir)
 }
 
 func vipsArgs(side int, out string) []string {
-	return []string{procSource, "--size", fmt.Sprintf("%dx%d>", side, side), "--rotate", "--eprofile", "srgb", "-o", out + "[Q=82,strip]"}
+	return []string{vipsSource, "--size", fmt.Sprintf("%dx%d>", side, side), "--rotate", "--eprofile", "srgb", "-o", out + "[Q=82,strip]"}
 }
 
 // The poster is taken a second in, because the first frame is often black. A clip shorter than that is retried from the start.
@@ -171,17 +183,44 @@ func (e *ExecThumbnailer) wrapper(addressMax int64) []string {
 	return wrap
 }
 
+// asOtherUser puts sudo in front of argv. sudo clears the environment, so env sets it again, and setpriv stops the
+// tool from gaining privileges through a setuid program. The sudo rule keeps descriptor 3 open.
+func (e *ExecThumbnailer) asOtherUser(env, argv []string) ([]string, error) {
+	sudo := e.find(e.Sudo, "sudo")
+	if sudo == "" {
+		return nil, fmt.Errorf("%w: sudo", ErrToolMissing)
+	}
+	wrapped := append([]string{sudo, "-n", "-u", e.RunAs, "--", "env", "-i"}, env...)
+	if setpriv := e.find(e.Setpriv, "setpriv"); setpriv != "" {
+		wrapped = append(wrapped, setpriv, "--no-new-privs")
+	}
+
+	return append(wrapped, argv...), nil
+}
+
 func (e *ExecThumbnailer) run(ctx context.Context, file *os.File, tool string, addressMax int64, dir string, args []string) error {
 	argv := append(e.wrapper(addressMax), tool)
 	argv = append(argv, args...)
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "LC_ALL=C", "VIPS_CONCURRENCY=1", "OMP_NUM_THREADS=1", "VIPS_BLOCK_UNTRUSTED=1"}
+	if e.RunAs != "" {
+		var err error
+		if argv, err = e.asOtherUser(env, argv); err != nil {
+			return err
+		}
+	}
 
 	stderr := &limitedBuffer{max: maxToolStderr}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Stdin = file
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "LC_ALL=C", "VIPS_CONCURRENCY=1", "OMP_NUM_THREADS=1", "VIPS_BLOCK_UNTRUSTED=1"}
+	cmd.Env = env
 	cmd.Stderr = stderr
 	cmd.WaitDelay = 2 * time.Second
+	if e.RunAs != "" {
+		// The panel may not kill the other account's tool, but sudo passes SIGTERM on to it.
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	}
 
 	err := cmd.Run()
 	var exited *exec.ExitError
@@ -197,12 +236,22 @@ func (e *ExecThumbnailer) run(ctx context.Context, file *os.File, tool string, a
 	return fmt.Errorf("%w: %s: %v: %s", ErrBadMedia, filepath.Base(tool), err, strings.TrimSpace(stderr.String()))
 }
 
-func readRendered(out string) ([]byte, error) {
-	file, err := os.Open(out)
+// readRendered reads the picture without following a link out of dir and without blocking on a FIFO, since a tool
+// run as another account owns what it wrote there.
+func readRendered(dir string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, err := root.OpenFile(outputName, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the tool wrote no picture", ErrBadMedia)
 	}
 	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: the output is not a plain file", ErrBadMedia)
+	}
 
 	data, err := io.ReadAll(io.LimitReader(file, maxThumbOutput+1))
 	switch {

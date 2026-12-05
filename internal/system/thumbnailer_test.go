@@ -68,7 +68,7 @@ func TestFakeThumbnailerStopsWhenTheRequestIsCancelled(t *testing.T) {
 
 func TestToolArgumentsAreFixedAndTakeTheSourceFromADescriptor(t *testing.T) {
 	vips := vipsArgs(400, "/tmp/x/out.jpg")
-	if vips[0] != procSource || !strings.HasSuffix(vips[len(vips)-1], "out.jpg[Q=82,strip]") {
+	if vips[0] != vipsSource || !strings.HasSuffix(vips[len(vips)-1], "out.jpg[Q=82,strip]") {
 		t.Fatalf("vips args %v", vips)
 	}
 	for _, args := range ffmpegArgs(400, "/tmp/x/out.jpg") {
