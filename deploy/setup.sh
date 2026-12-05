@@ -95,6 +95,10 @@ create_accounts() {
 	# systemd-journal: read the sshd and panel logs.
 	usermod -aG sftpusers filebox
 	getent group systemd-journal >/dev/null && usermod -aG systemd-journal filebox
+	# The thumbnail tools run as this account: no groups, no home, no sudo, only the file the panel hands them.
+	getent passwd filebox-thumb >/dev/null ||
+		useradd --system --user-group --no-create-home --home-dir /nonexistent \
+			--shell /usr/sbin/nologin filebox-thumb
 
 	install -d -o root -g root -m 0755 /srv/sftp
 	# The shared Family folder sits beside the homes, so it is in nobody's quota. Only the panel touches it (SFTP users
@@ -412,6 +416,10 @@ filebox ALL=(root) NOPASSWD: /usr/local/sbin/filebox-user list, \
 	/usr/bin/systemctl restart ssh, \
 	/usr/bin/systemctl poweroff, \
 	/usr/bin/systemctl reboot
+# Thumbnails: the panel hands ffmpeg the opened file as descriptor 3 (closefrom=4 keeps it) and reads the picture the tool
+# writes (umask 0022 makes it readable). Anything may run as filebox-thumb, since that account can do less than filebox.
+Defaults>filebox-thumb closefrom=4, umask=0022, umask_override
+filebox ALL=(filebox-thumb) NOPASSWD: ALL
 EOF
 	visudo -cf "$tmp" >/dev/null || die "generated sudoers rule is invalid"
 	install -m 0440 -o root -g root "$tmp" /etc/sudoers.d/filebox

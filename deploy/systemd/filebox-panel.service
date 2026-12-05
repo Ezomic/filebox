@@ -19,7 +19,8 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 # no PrivateUsers, no RestrictSUIDSGID, no SystemCallFilter and no capability
 # bounding set (useradd needs setuid, chown and friends). /etc and /srv/sftp stay
 # writable only so the root helper can edit the account files and create homes;
-# the filebox user itself has no permission to write there.
+# the filebox user itself has no permission to write there. The thumbnail tools
+# get no-new-privileges through setpriv instead, after sudo has made them filebox-thumb.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/filebox /srv/sftp /etc /var/log
 ProtectHome=true

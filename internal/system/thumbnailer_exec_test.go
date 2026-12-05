@@ -62,7 +62,7 @@ func TestExecThumbnailerHandsTheOpenFileToTheTool(t *testing.T) {
 		t.Fatalf("got %q, %v", data, err)
 	}
 	args, _ := os.ReadFile(argsFile)
-	if !strings.Contains(string(args), procSource+"\n") || !strings.Contains(string(args), "400x400>") {
+	if !strings.Contains(string(args), vipsSource+"\n") || !strings.Contains(string(args), "400x400>") {
 		t.Fatalf("args %q", args)
 	}
 	if strings.Contains(string(args), "-rf") || strings.Contains(string(args), "version") {
