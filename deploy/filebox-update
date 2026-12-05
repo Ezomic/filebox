@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
 # Updates filebox to the latest release (or a given one) and re-runs setup.sh from it.
 #   filebox-update              install the latest release
-#   filebox-update v0.2.0       install that release
+#   filebox-update v0.2.0       install that release (refused for releases made before they were signed)
 #   filebox-update rollback     put the previous binary back
-# The binary and deploy bundle are checked against the checksums published with the release.
+#   filebox-update install-cosign  install the pinned cosign it verifies releases with (setup.sh runs this)
+# Every downloaded file must carry a Sigstore signature made by this repository's release workflow, checked with a
+# pinned cosign, and match the checksums published with the release. Nothing is unpacked or run before that.
 set -euo pipefail
 
 RELEASES=${RELEASES:-https://github.com/Ezomic/filebox/releases}
 BACKUP_DIR=/var/backups/filebox
 BIN=/usr/local/bin/filebox-panel
+RELEASE_FILES=(filebox-panel filebox-panel.sha256 deploy.tar.gz deploy.tar.gz.sha256)
+
+COSIGN=/usr/local/libexec/filebox-cosign
+COSIGN_VERSION=v3.1.6
+COSIGN_SHA256=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+COSIGN_RELEASES=https://github.com/sigstore/cosign/releases/download
+SIGNER_WORKFLOW='https://github\.com/Ezomic/filebox/\.github/workflows/release\.yml'
+SIGNER_ISSUER=https://token.actions.githubusercontent.com
 
 die() {
 	echo "filebox-update: $*" >&2
@@ -39,6 +49,46 @@ latest_tag() {
 	basename "$url"
 }
 
+cosign_ok() {
+	[ -x "$COSIGN" ] && echo "$COSIGN_SHA256  $COSIGN" | sha256sum -c --status
+}
+
+# The installer's first boot runs this script before setup.sh ever has, so it brings its own verifier.
+install_cosign() {
+	cosign_ok && return
+	echo "Installing cosign $COSIGN_VERSION"
+	[ -n "$work" ] || work=$(mktemp -d)
+	curl -fsSL --max-time 300 -o "$work/cosign" "$COSIGN_RELEASES/$COSIGN_VERSION/cosign-linux-amd64" ||
+		die "could not download cosign $COSIGN_VERSION, nothing was changed"
+	echo "$COSIGN_SHA256  $work/cosign" | sha256sum -c --status ||
+		die "cosign $COSIGN_VERSION does not match its pinned checksum, nothing was changed"
+	install -d -m 0755 "$(dirname "$COSIGN")"
+	install -m 0755 -o root -g root "$work/cosign" "$COSIGN.new"
+	mv -f "$COSIGN.new" "$COSIGN"
+}
+
+# A tag push signs as refs/tags/<tag>, so a signature from another release does not pass for this one. A manual run
+# of the release workflow signs as refs/heads/main, the only branch it releases from.
+signer_identity() {
+	echo "^$SIGNER_WORKFLOW@refs/(tags/${1//./\\.}|heads/main)\$"
+}
+
+verify_signatures() {
+	local tag=$1 identity file
+	identity=$(signer_identity "$tag")
+	for file in "${RELEASE_FILES[@]}"; do
+		# A fresh trust root cache per run: systemd gives the first-boot run no HOME to keep one in.
+		TUF_ROOT=$work/tuf "$COSIGN" verify-blob \
+			--bundle "$work/$file.sigstore.json" \
+			--certificate-identity-regexp "$identity" \
+			--certificate-oidc-issuer "$SIGNER_ISSUER" \
+			"$work/$file" >"$work/cosign.log" 2>&1 || {
+			cat "$work/cosign.log" >&2
+			die "$file of release $tag is not signed by the filebox release workflow, nothing was changed"
+		}
+	done
+}
+
 update() {
 	local tag=${1:-}
 	[ -n "$tag" ] || tag=$(latest_tag)
@@ -54,9 +104,13 @@ update() {
 	base=$RELEASES/download/$tag
 	echo "Downloading $tag"
 	local file
-	for file in filebox-panel filebox-panel.sha256 deploy.tar.gz deploy.tar.gz.sha256; do
+	for file in "${RELEASE_FILES[@]}"; do
 		curl -fsSL --max-time 300 -o "$work/$file" "$base/$file" || die "could not download $file from release $tag"
+		curl -fsSL --max-time 60 -o "$work/$file.sigstore.json" "$base/$file.sigstore.json" ||
+			die "release $tag has no signature for $file (releases from before signing cannot be installed with filebox-update), nothing was changed"
 	done
+	install_cosign
+	verify_signatures "$tag"
 	(cd "$work" && sha256sum -c filebox-panel.sha256 deploy.tar.gz.sha256) || die "checksum mismatch, nothing was changed"
 
 	tar -xzf "$work/deploy.tar.gz" -C "$work" --no-same-owner
@@ -77,6 +131,7 @@ record_version() {
 
 case ${1:-} in
 rollback) rollback ;;
+install-cosign) install_cosign ;;
 *)
 	record_version
 	update "${1:-}"
