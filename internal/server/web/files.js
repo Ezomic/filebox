@@ -246,7 +246,7 @@ function showActions(cell, entry, path) {
 function showShareForm(cell, entry, path) {
   const name = el('input');
   name.type = 'text';
-  name.maxLength = 40;
+  name.maxLength = 31;
   name.autocapitalize = 'none';
   name.spellcheck = false;
   name.setAttribute('aria-label', t('files.shareName'));
