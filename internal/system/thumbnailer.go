@@ -55,7 +55,7 @@ type Thumbnailer interface {
 type ExecThumbnailer struct {
 	// Tool paths are looked up on every call when empty, so installing a package needs no restart.
 	Vips, FFmpeg, Nice, Prlimit, Sudo, Setpriv string
-	Timeout                                   time.Duration
+	Timeout                                    time.Duration
 	// RunAs is the account the tools run as through sudo, so a decoder exploit lands in an account without the
 	// panel's sudo rights or file access. Empty runs them as the panel itself.
 	RunAs string
