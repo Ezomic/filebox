@@ -89,6 +89,9 @@ type Portal struct {
 	tv         *TV
 	tvLimit    *loginLimiter
 
+	// Tests swap it out to reach links by the exact name they typed.
+	suffixShareName func(string) (string, error)
+
 	healthy     func() bool
 	healthLimit *loginLimiter
 }
@@ -130,6 +133,8 @@ func NewPortal(deps PortalDeps) *Portal {
 		shareMiss:  newLoginLimiter(shareMissLimit, failWindow),
 		shareFlood: newLoginLimiter(shareFloodLimit, shareFloodSpan),
 		receive:    newReceiving(),
+
+		suffixShareName: withRandomSuffix,
 
 		healthy:     deps.Healthy,
 		healthLimit: newLoginLimiter(healthzLimit, healthzSpan),

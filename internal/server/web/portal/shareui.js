@@ -1,9 +1,10 @@
 const EXPIRY_CHOICES = [
-  ['never', 'shares.expiryNever'],
   ['1d', 'shares.expiry1d'],
   ['7d', 'shares.expiry7d'],
   ['30d', 'shares.expiry30d'],
+  ['never', 'shares.expiryNever'],
 ];
+const DEFAULT_EXPIRY = '7d';
 
 const shareUrl = (name) => `${window.location.origin}/${name}`;
 
@@ -15,6 +16,7 @@ function expirySelect(label) {
     option.setAttribute('data-i18n', key);
     select.append(option);
   });
+  select.value = DEFAULT_EXPIRY;
   return select;
 }
 
