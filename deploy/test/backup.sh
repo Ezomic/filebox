@@ -174,18 +174,19 @@ backup)
 	elif [ -e "$STATE/slow" ]; then
 		# restic installs its own SIGINT handler even when it starts with SIGINT ignored or blocked, as it is on some CI
 		# runners. A bash trap cannot do that, so the waiting is done by python, exec'd so timeout signals it directly.
+		# timeout sends SIGINT to restic and then to its whole group, so it arrives twice. A handler could run again
+		# inside the first one; waiting for the signal while it is blocked takes it once and leaves the copy pending.
 		exec python3 -c '
-import os, signal, sys, time
+import os, signal, sys
 lock, log = sys.argv[1], sys.argv[2]
-def stop(*_):
-    os.remove(lock)
-    with open(log, "a") as f:
-        f.write("interrupted\n")
-    os._exit(130)
-signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
-signal.signal(signal.SIGINT, stop)
-time.sleep(60)
-sys.exit(1)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+if signal.sigtimedwait({signal.SIGINT}, 60) is None:
+    sys.exit(1)
+os.remove(lock)
+with open(log, "a") as f:
+    f.write("interrupted\n")
+os._exit(130)
 ' "$lock" "$T/restic.log"
 	fi
 	id=$(printf '%08x' $(($(ls "$repo/snapshots" | wc -l) + 1)))
