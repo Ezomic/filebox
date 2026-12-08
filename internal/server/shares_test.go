@@ -91,6 +91,7 @@ func newShareHarnessWith(t *testing.T, configure func(*PortalDeps)) *shareHarnes
 	configure(&deps)
 	portal := NewPortal(deps)
 	portal.now = h.now
+	portal.suffixShareName = func(name string) (string, error) { return name, nil }
 	h.portalHarness = &portalHarness{portal: portal, verifier: verifier, roles: roles}
 	h.amy = h.signedIn(t, "amy", amyPassword)
 	h.bob = h.signedIn(t, "bob", bobPassword)
@@ -204,7 +205,7 @@ func TestShareNamesAreCheckedAndNormalised(t *testing.T) {
 		"123":                   "123",
 		"9lives":                "9lives",
 		"a-b-c":                 "a-b-c",
-		strings.Repeat("x", 40): strings.Repeat("x", 40),
+		strings.Repeat("x", 31): strings.Repeat("x", 31),
 	}
 	for typed, stored := range valid {
 		rec := h.create(h.amy, typed, "notes.txt", "")
@@ -220,7 +221,7 @@ func TestShareNamesAreCheckedAndNormalised(t *testing.T) {
 	}
 
 	invalid := []string{
-		"ab", strings.Repeat("x", 41), "-abc", "abc-", "a--b", "a_b", "a b", " abc", "abc ", "abc.", "ab.c", "abc/", "/abc", "a/b",
+		"ab", strings.Repeat("x", 32), "-abc", "abc-", "a--b", "a_b", "a b", " abc", "abc ", "abc.", "ab.c", "abc/", "/abc", "a/b",
 		"<b>x</b>", "%61bc", "abc%2f", "..", "a\x00b", "a\nb", "caf\u00e9", "\u212aelvin", "\uff41bc", "\u0430bc", "\u0131stanbul",
 	}
 	for _, name := range invalid {
@@ -373,7 +374,7 @@ func TestShareFileLandingDownloadAndHardening(t *testing.T) {
 	h := newShareHarness(t)
 	h.seed(t)
 	view := h.mustCreate(t, h.amy, "my-notes", "notes.txt")
-	if view.Dir || view.Path != "notes.txt" || view.Expires != nil || view.Downloads != 0 {
+	if view.Dir || view.Path != "notes.txt" || view.Expires == nil || view.Downloads != 0 {
 		t.Fatalf("got %+v", view)
 	}
 
@@ -1181,6 +1182,7 @@ func TestShareStoreSurvivesARestart(t *testing.T) {
 		OpenFiles: func(user string) (system.Files, error) { return system.OpenUserFiles(h.base, user) },
 		Shares:    again,
 	})
+	restarted.now = h.now
 	req := httptest.NewRequest("GET", "/survivor/list", nil)
 	req.RemoteAddr = visitorIP + ":1"
 	rec := httptest.NewRecorder()

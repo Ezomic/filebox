@@ -21,6 +21,10 @@ const (
 	randomShareName = 10
 	randomNameTries = 8
 	randomAlphabet  = "abcdefghijklmnopqrstuvwxyz0123456789"
+	// A typed name gets a hyphen and a random suffix like TV share codes, so a link cannot be found by guessing words.
+	shareSuffixLength  = 8
+	customShareNameMax = shareNameMax - 1 - shareSuffixLength
+	defaultShareExpiry = "7d"
 )
 
 var shareNamePattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -52,6 +56,15 @@ func (p *Portal) shareNameProblem(name string) string {
 
 func randomShareNameCandidate() (string, error) {
 	return randomFrom(randomAlphabet, randomShareName)
+}
+
+func withRandomSuffix(name string) (string, error) {
+	suffix, err := randomFrom(tvShareAlphabet, shareSuffixLength)
+	if err != nil {
+		return "", err
+	}
+
+	return name + "-" + suffix, nil
 }
 
 // randomFrom draws length characters from alphabet. Bytes past the last whole multiple of the alphabet are
@@ -148,7 +161,11 @@ func (p *Portal) createShare(w http.ResponseWriter, r *http.Request, user string
 	}
 	name := normalizeShareName(body.Name)
 	if name != "" {
-		if code := p.shareNameProblem(name); code != "" {
+		code := p.shareNameProblem(name)
+		if code == "" && len(name) > customShareNameMax {
+			code = codeShareNameInvalid
+		}
+		if code != "" {
 			writeShareNameError(w, code)
 			return
 		}
@@ -168,10 +185,7 @@ func (p *Portal) createShare(w http.ResponseWriter, r *http.Request, user string
 }
 
 func (p *Portal) expiryFrom(w http.ResponseWriter, choice string) (time.Time, bool) {
-	if choice == "" {
-		choice = "never"
-	}
-	length, known := shareExpiries[choice]
+	length, known := shareExpiries[orDefault(choice, defaultShareExpiry)]
 	if !known {
 		writeCoded(w, http.StatusUnprocessableEntity, codeShareExpiryInvalid, "expiry must be 1d, 7d, 30d or never")
 		return time.Time{}, false
@@ -188,7 +202,7 @@ func writeShareNameError(w http.ResponseWriter, code string) {
 		writeCoded(w, http.StatusUnprocessableEntity, code, "that name is used by the site itself, choose another")
 		return
 	}
-	writeCoded(w, http.StatusUnprocessableEntity, code, "a name is 3 to 40 lowercase letters, digits and single hyphens, not starting or ending with a hyphen")
+	writeCoded(w, http.StatusUnprocessableEntity, code, "a name is 3 to 31 lowercase letters, digits and single hyphens, not starting or ending with a hyphen")
 }
 
 // shareTarget checks the path against the user's own files folder and fills in what the link needs to remember about it.
@@ -213,25 +227,26 @@ func (p *Portal) shareTarget(w http.ResponseWriter, user, requested string) (aut
 	return auth.Share{Path: clean, Dir: info.IsDir}, true
 }
 
-func (p *Portal) storeShare(w http.ResponseWriter, share auth.Share, name string) (auth.Share, bool) {
-	tries := 1
+func (p *Portal) shareNameCandidate(name string) (string, error) {
 	if name == "" {
-		tries = randomNameTries
+		return randomShareNameCandidate()
 	}
-	for range tries {
-		share.Name = name
-		if name == "" {
-			candidate, err := randomShareNameCandidate()
-			if err != nil {
-				log.Printf("portal: random share name: %v", err)
-				writeCoded(w, http.StatusInternalServerError, codeShareSaveFailed, "could not save the link")
-				return auth.Share{}, false
-			}
-			if p.shareNameProblem(candidate) != "" {
-				continue
-			}
-			share.Name = candidate
+
+	return p.suffixShareName(name)
+}
+
+func (p *Portal) storeShare(w http.ResponseWriter, share auth.Share, name string) (auth.Share, bool) {
+	for range randomNameTries {
+		candidate, err := p.shareNameCandidate(name)
+		if err != nil {
+			log.Printf("portal: random share name: %v", err)
+			writeCoded(w, http.StatusInternalServerError, codeShareSaveFailed, "could not save the link")
+			return auth.Share{}, false
 		}
+		if p.shareNameProblem(candidate) != "" {
+			continue
+		}
+		share.Name = candidate
 
 		switch err := p.shares.Create(share, sharesPerOwner); {
 		case err == nil:
@@ -240,15 +255,15 @@ func (p *Portal) storeShare(w http.ResponseWriter, share auth.Share, name string
 			writeCoded(w, http.StatusConflict, codeShareLimit, "you have reached the limit of links, revoke one first")
 			return auth.Share{}, false
 		case errors.Is(err, auth.ErrShareTaken):
-			if name != "" {
-				writeCoded(w, http.StatusConflict, codeShareNameTaken, "that name is already taken")
-				return auth.Share{}, false
-			}
 		default:
 			log.Printf("portal: save share: %v", err)
 			writeCoded(w, http.StatusInternalServerError, codeShareSaveFailed, "could not save the link")
 			return auth.Share{}, false
 		}
+	}
+	if name != "" {
+		writeCoded(w, http.StatusConflict, codeShareNameTaken, "that name is already taken")
+		return auth.Share{}, false
 	}
 	log.Print("portal: could not find a free random share name")
 	writeCoded(w, http.StatusInternalServerError, codeShareSaveFailed, "could not save the link")
