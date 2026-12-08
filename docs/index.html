@@ -103,6 +103,13 @@ curl -fLO https://github.com/Ezomic/filebox/releases/latest/download/deploy.tar.
 curl -fLO https://github.com/Ezomic/filebox/releases/latest/download/deploy.tar.gz.sha256
 sha256sum -c filebox-panel.sha256 deploy.tar.gz.sha256
 tar -xzf deploy.tar.gz</code></pre>
+  <p>Each file also has a signature next to it (<code>filebox-panel.sigstore.json</code>, <code>deploy.tar.gz.sigstore.json</code>). If you have <a href="https://github.com/sigstore/cosign">cosign</a>, download those too and check that GitHub's release workflow for this project made the files:</p>
+<pre><code>for f in filebox-panel deploy.tar.gz; do
+  cosign verify-blob --bundle $f.sigstore.json \
+    --certificate-identity-regexp '^https://github\.com/Ezomic/filebox/\.github/workflows/release\.yml@refs/(tags/v[0-9.]+|heads/main)$' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com $f
+done</code></pre>
+  <p>Updates after this one are checked like that automatically.</p>
 
   <h3>3. Run setup</h3>
 <pre><code>cd deploy
@@ -307,11 +314,11 @@ restic -r sftp://u123456@u123456.your-storagebox.de:23/filebox restore latest --
   <h2 id="update">Update</h2>
   <p>One command on the box:</p>
 <pre><code>sudo filebox-update</code></pre>
-  <p>It finds the latest release, downloads the binary and the setup files, checks both against their published checksums, keeps the old binary as a backup, and re-runs setup. Your users, files, admin password, Tailscale login and certificate are untouched. The panel restarts, so people have to sign in again. SFTP keeps running.</p>
+  <p>It finds the latest release, downloads the binary and the setup files, checks that every file is signed by this project's release workflow on GitHub (a Sigstore signature, checked with a pinned copy of cosign that setup installs) and matches its published checksum, keeps the old binary as a backup, and re-runs setup. Nothing from the release runs before those checks pass. Your users, files, admin password, Tailscale login and certificate are untouched. The panel restarts, so people have to sign in again. SFTP keeps running.</p>
   <table>
     <tr><th>Command</th><th>What it does</th></tr>
     <tr><td><code>sudo filebox-update</code></td><td>Install the latest release</td></tr>
-    <tr><td><code>sudo filebox-update v0.2.0</code></td><td>Install a specific release</td></tr>
+    <tr><td><code>sudo filebox-update v0.2.0</code></td><td>Install a specific release (releases from before signing are refused)</td></tr>
     <tr><td><code>sudo filebox-update rollback</code></td><td>Put the previous binary back</td></tr>
     <tr><td><code>filebox-panel -version</code></td><td>Show the installed version (also at the bottom of the admin dashboard)</td></tr>
   </table>

@@ -10,6 +10,7 @@
 #   curl -fLO https://github.com/Ezomic/filebox/releases/latest/download/filebox-panel
 #   curl -fLO https://github.com/Ezomic/filebox/releases/latest/download/filebox-panel.sha256
 #   sha256sum -c filebox-panel.sha256
+# Every release file also has a Sigstore signature (<file>.sigstore.json); see the install guide to check it.
 set -euo pipefail
 
 SFTP_PORT=${SFTP_PORT:-2222}
@@ -399,6 +400,10 @@ install_helpers() {
 	install -m 0750 -o root -g root "$SRC/filebox-update" /usr/local/sbin/filebox-update
 	install -m 0750 -o root -g root "$SRC/filebox-snapshot" /usr/local/sbin/filebox-snapshot
 	install -m 0755 -o root -g root "$SRC/filebox-panel-start" /usr/local/libexec/filebox-panel-start
+	# filebox-update pins the cosign version and its checksum, and also installs it itself before an update when it
+	# is missing, so a failure here only delays it.
+	/usr/local/sbin/filebox-update install-cosign ||
+		echo "setup.sh: cosign could not be installed now; filebox-update tries again before the next update and refuses to update without it" >&2
 
 	local tmp
 	tmp=$(mktemp)
