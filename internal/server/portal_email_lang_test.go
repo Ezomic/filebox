@@ -153,8 +153,9 @@ func TestBothLanguagesCarryTheSameLinkAndExpiry(t *testing.T) {
 func TestMailTextIsPlainAndFreeOfDashesAndAccents(t *testing.T) {
 	for _, kind := range mailKinds() {
 		for _, lang := range []string{`"en"`, `"nl"`} {
-			got, _ := kind.send(t, lang)
-			for _, text := range []string{got.Subject, got.Text} {
+			got, token := kind.send(t, lang)
+			// The random base64url token may hold "--"; only the words around it are checked here.
+			for _, text := range []string{got.Subject, strings.ReplaceAll(got.Text, token, "TOKEN")} {
 				for _, r := range text {
 					if r > 126 || (r < 32 && r != '\n') {
 						t.Errorf("%s %s: odd character %q", kind.name, lang, r)
